@@ -1,0 +1,6 @@
+{
+  "name": "Monster Quest: Legends Awaken",
+  "description": "A 3D monster-catching adventure RPG featuring 108 original creatures, Let's Go-style roaming encounters, live 3D turn-based battles, 8 elemental gyms, and an interconnected 9-region world.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

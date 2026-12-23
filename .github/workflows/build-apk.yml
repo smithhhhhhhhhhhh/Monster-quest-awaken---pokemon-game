@@ -1,0 +1,145 @@
+name: Build Debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Verify Java environment
+        run: |
+          java -version
+          echo "JAVA_HOME=${JAVA_HOME:-unset}"
+          if [ -z "${JAVA_HOME:-}" ]; then
+            echo "::error::JAVA_HOME is not set"
+            exit 1
+          fi
+
+      - name: Install web dependencies and build game
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
+          npm run build
+          test -f dist/index.html
+
+      - name: Prepare Capacitor Android project
+        run: |
+          npm install --no-save --legacy-peer-deps --no-audit --no-fund \
+            @capacitor/core@6 \
+            @capacitor/cli@6 \
+            @capacitor/android@6
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          test -f android/app/src/main/assets/public/index.html
+          if [ -z "${ANDROID_HOME:-}" ] && [ -d "/usr/local/lib/android/sdk" ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            SDK_DIR="/usr/local/lib/android/sdk"
+          else
+            SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          fi
+          if [ ! -d "$SDK_DIR/platforms/android-34" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            set +o pipefail
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+            set -o pipefail
+          fi
+          printf 'sdk.dir=%s\n' "$SDK_DIR" > android/local.properties
+          chmod +x android/gradlew
+
+      - name: Verify Android SDK and Gradle wrapper
+        working-directory: android
+        run: |
+          test -f gradlew
+          test -f local.properties
+          ./gradlew --version --no-daemon
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --stacktrace --no-daemon
+
+      - name: Verify Debug APK output
+        id: verify_apk
+        run: |
+          APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ] || [ ! -s "$APK_SOURCE" ]; then
+            echo "::error::Expected debug APK not found or empty at $APK_SOURCE"
+            ls -la android/app/build/outputs/apk/debug/ || true
+            exit 1
+          fi
+          APK_SIZE=$(wc -c < "$APK_SOURCE")
+          echo "Verified debug APK: $APK_SOURCE (${APK_SIZE} bytes)"
+          echo "apk_path=$APK_SOURCE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Stage release APK asset
+        run: |
+          ASSET_PATH="$RUNNER_TEMP/app-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$ASSET_PATH"
+          test -s "$ASSET_PATH"
+          echo "ASSET_PATH=$ASSET_PATH" >> "$GITHUB_ENV"
+
+      - name: Publish Debug APK to GitHub Releases
+        id: publish_release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+          gh release create "$TAG" "$ASSET_PATH" \
+            --target "${{ github.sha }}" \
+            --title "Debug APK Build #${{ github.run_number }}" \
+            --notes "Automated debug APK build for Monster Quest: Legends Awaken (commit ${{ github.sha }})." \
+            --latest
+
+      - name: Report APK download result
+        if: always()
+        run: |
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
+          if [ "${{ steps.publish_release.outcome }}" = "success" ]; then
+            echo "DIRECT APK DOWNLOAD: $DOWNLOAD_URL"
+            {
+              echo "### Debug APK Published"
+              echo ""
+              echo "DIRECT APK DOWNLOAD:"
+              echo "$DOWNLOAD_URL"
+              echo ""
+              echo "Backup GitHub Actions artifact: \`app-debug-apk\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::GitHub Release publishing failed. Download the APK from the GitHub Actions artifact 'app-debug-apk'."
+            {
+              echo "### Debug APK Artifact Built (Release Publishing Failed)"
+              echo ""
+              echo "The backup artifact \`app-debug-apk\` was uploaded to this workflow run."
+              echo "Expected release URL once publishing succeeds: $DOWNLOAD_URL"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

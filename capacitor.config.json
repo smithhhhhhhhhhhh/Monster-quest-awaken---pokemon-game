@@ -1,0 +1,8 @@
+{
+  "appId": "com.monsterquest.legendsawaken",
+  "appName": "Monster Quest: Legends Awaken",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
